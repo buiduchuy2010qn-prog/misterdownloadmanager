@@ -5,6 +5,14 @@ Each release's notes on GitHub come from its section here (`## [X.Y.Z]`, see
 
 ## [Unreleased]
 
+## [0.5.15] - 2026-12-17
+
+### Fixed
+
+- **Prevent duplicate download dialogs & `(1)` duplicate files on single browser clicks:**
+  - Added browser-handoff burst deduplication (`BrowserDedup`) across HTTP/FTP, magnet/`.torrent`, `blob:`/`data:` staged imports, and failed browser-download reports so simultaneous capture bursts (such as having both the Chrome Web Store extension and the local unpacked extension enabled in the same browser profile, or accidental rapid double-triggers) only open one *Download File Info* dialog and download the file once.
+  - Deduplication cross-matches `url` and `finalUrl` (handling differences between extension versions), respects distinct POST bodies, checks pending `Download File Info` and `Duplicate download link` queues, frees any duplicate temp staging files cleanly, and allows immediate re-downloads if the user cancels *Download File Info* and clicks the link again.
+
 ## [0.5.14] - 2026-11-22
 
 ### Added

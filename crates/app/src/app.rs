@@ -412,6 +412,111 @@ fn at_login(since: Duration, icon: Option<Duration>, host: bool) -> AtLogin {
     }
 }
 
+/// Ignore identical browser download handoffs arriving within this window (e.g. when two
+/// browser extensions or rapid double-triggers fire on the same click).
+const BROWSER_DEDUP_WINDOW: Duration = Duration::from_secs(4);
+/// Re-clicking a link after cancelling `Download File Info` should work immediately once the
+/// dialog stayed open briefly, while simultaneous 2nd-extension bursts still get dropped.
+const BROWSER_CANCEL_REOPEN_MIN_AGE: Duration = Duration::from_millis(500);
+
+#[derive(Default)]
+struct BrowserDedup {
+    recent: Vec<(String, Instant)>,
+}
+
+impl BrowserDedup {
+    fn prune(&mut self, now: Instant) {
+        self.recent
+            .retain(|(_, at)| now.saturating_duration_since(*at) < BROWSER_DEDUP_WINDOW);
+    }
+
+    fn check_and_record<'a>(
+        &mut self,
+        keys: impl IntoIterator<Item = &'a str>,
+        now: Instant,
+    ) -> bool {
+        self.prune(now);
+        let keys: Vec<&'a str> = keys.into_iter().filter(|k| !k.is_empty()).collect();
+        if keys.is_empty() {
+            return false;
+        }
+        if keys
+            .iter()
+            .any(|k| self.recent.iter().any(|(seen, _)| seen == k))
+        {
+            return true;
+        }
+        for k in keys {
+            self.recent.push((k.to_owned(), now));
+        }
+        false
+    }
+
+    fn forget<'a>(
+        &mut self,
+        keys: impl IntoIterator<Item = &'a str>,
+        now: Instant,
+        min_age: Duration,
+    ) {
+        let keys: Vec<&'a str> = keys.into_iter().filter(|k| !k.is_empty()).collect();
+        if keys.is_empty() {
+            return;
+        }
+        self.recent.retain(|(seen, at)| {
+            !keys.iter().any(|k| seen == k) || now.saturating_duration_since(*at) < min_age
+        });
+    }
+}
+
+fn browser_url_dedup_keys(
+    url: &url::Url,
+    final_url: Option<&url::Url>,
+    post: Option<&str>,
+) -> Vec<String> {
+    let suffix = match post.filter(|p| !p.is_empty()) {
+        Some(body) => format!("|post:{body}"),
+        None => String::new(),
+    };
+    let mut keys = vec![format!("url:{url}{suffix}")];
+    if let Some(fu) = final_url
+        && fu.as_str() != url.as_str()
+    {
+        keys.push(format!("url:{fu}{suffix}"));
+    }
+    keys
+}
+
+fn browser_import_dedup_keys(
+    url: &url::Url,
+    name: &str,
+    size: u64,
+    local_path: Option<&str>,
+) -> Vec<String> {
+    let mut keys = vec![format!("import:{url}|{name}|{size}")];
+    if let Some(path) = local_path.filter(|p| !p.is_empty()) {
+        keys.push(format!("import-local:{path}"));
+    }
+    keys
+}
+
+fn urls_match_browser_handoff(
+    existing_url: &url::Url,
+    existing_final: Option<&str>,
+    existing_post: Option<&str>,
+    incoming_url: &url::Url,
+    incoming_final: Option<&url::Url>,
+    incoming_post: Option<&str>,
+) -> bool {
+    if existing_post.filter(|s| !s.is_empty()) != incoming_post.filter(|s| !s.is_empty()) {
+        return false;
+    }
+    let a1 = existing_url.as_str();
+    let a2 = existing_final.filter(|s| !s.is_empty());
+    let b1 = incoming_url.as_str();
+    let b2 = incoming_final.map(url::Url::as_str);
+    a1 == b1 || a2 == Some(b1) || b2.is_some_and(|u| a1 == u || a2 == Some(u))
+}
+
 /// Hand the memory the process isn't using now back to the system (#72).
 fn trim_memory() {
     #[cfg(windows)]
@@ -650,6 +755,8 @@ pub struct App {
     duplicates_waiting: std::collections::VecDeque<(u64, Pending, dialogs::Duplicate)>,
     /// The next duplicate check is passed (the user chose to add it anyway).
     duplicate_cleared: bool,
+    /// Recent browser handoff signatures, deduplicating simultaneous triggers (e.g. dual extensions).
+    browser_dedup: BrowserDedup,
     downloads: PathBuf,
     dirty: bool,
     /// `secrets::Vault::confirmed` when last seen.
@@ -1290,6 +1397,7 @@ impl App {
             duplicate: None,
             duplicates_waiting: Default::default(),
             duplicate_cleared: false,
+            browser_dedup: BrowserDedup::default(),
             downloads,
             dirty: false,
             secrets_confirmed: 0,
@@ -2819,6 +2927,16 @@ impl App {
                     && std::path::Path::new(u.trim_matches('"')).is_file())
         }) {
             let m = m.trim().to_owned();
+            if cmd.user_agent.is_some() && !self.duplicate_cleared {
+                let key = format!("magnet:{m}");
+                if self
+                    .browser_dedup
+                    .check_and_record([key.as_str()], Instant::now())
+                {
+                    tracing::info!("ignoring duplicate browser magnet handoff");
+                    return;
+                }
+            }
             self.show_window(ctx);
             self.open_torrent_dialog(Some(m), ctx);
             return;
@@ -2842,6 +2960,25 @@ impl App {
             .final_url
             .as_deref()
             .and_then(|u| url::Url::parse(u).ok());
+        if cmd.user_agent.is_some()
+            && !self.duplicate_cleared
+            && self.is_duplicate_browser_url(&url, final_url.as_ref(), cmd.post.as_deref())
+        {
+            if let Some(fi) = &self.file_info
+                && urls_match_browser_handoff(
+                    &fi.url,
+                    fi.context.final_url.as_deref(),
+                    fi.context.post.as_deref(),
+                    &url,
+                    final_url.as_ref(),
+                    cmd.post.as_deref(),
+                )
+            {
+                let _ = crate::dialogs::focus_when_shown(ctx, "file-info");
+            }
+            tracing::info!("ignoring duplicate browser handoff for {url}");
+            return;
+        }
         let torrent = |u: &url::Url| {
             crate::torrents::is_torrent_url(u, cmd.name.as_deref(), cmd.mime.as_deref())
         };
@@ -2943,6 +3080,25 @@ impl App {
             .unwrap_or_else(|| {
                 url::Url::parse("https://browser.local/").expect("static fallback URL")
             });
+        if cmd.user_agent.is_some() {
+            let keys = browser_import_dedup_keys(
+                &url,
+                &name,
+                file_size,
+                (!cmd.import_move).then_some(src_raw.as_str()),
+            );
+            if self.has_pending_browser_import(&url, &name, file_size)
+                || self
+                    .browser_dedup
+                    .check_and_record(keys.iter().map(String::as_str), Instant::now())
+            {
+                if cmd.import_move {
+                    let _ = std::fs::remove_file(&src);
+                }
+                tracing::info!("ignoring duplicate browser import for {name}");
+                return;
+            }
+        }
 
         // Only prompt with IDM's "Download File Info" dialog for staged transfers (`import_move`)
         // whose browser download was cancelled (e.g. Zalo Web `blob:` / `data:`): files adopted
@@ -2976,6 +3132,16 @@ impl App {
             .filter(|n| !n.trim().is_empty())
             .unwrap_or_else(|| mdm_engine::naming::file_name(None, &url));
         let name = mdm_engine::naming::sanitize(&raw_name);
+        if cmd.user_agent.is_some() {
+            let key = format!("import-err:{url}|{name}|{err_raw}");
+            if self
+                .browser_dedup
+                .check_and_record([key.as_str()], Instant::now())
+            {
+                tracing::info!("ignoring duplicate browser failure for {name}");
+                return;
+            }
+        }
         let category = cmd
             .category
             .as_deref()
@@ -8022,6 +8188,80 @@ impl App {
         }
     }
 
+    fn has_pending_browser_url(
+        &self,
+        url: &url::Url,
+        final_url: Option<&url::Url>,
+        post: Option<&str>,
+    ) -> bool {
+        let matches_url = |u: &url::Url, c: &ipc::Command| {
+            c.user_agent.is_some()
+                && c.import_file.is_none()
+                && urls_match_browser_handoff(
+                    u,
+                    c.final_url.as_deref(),
+                    c.post.as_deref(),
+                    url,
+                    final_url,
+                    post,
+                )
+        };
+        if let Some(fi) = &self.file_info
+            && matches_url(&fi.url, &fi.context)
+        {
+            return true;
+        }
+        if self
+            .file_info_waiting
+            .iter()
+            .any(|(new, c)| matches_url(&new.url, c))
+        {
+            return true;
+        }
+        self.duplicate
+            .iter()
+            .chain(self.duplicates_waiting.iter())
+            .any(|(_, pending, _)| match pending {
+                Pending::Command(c) => c
+                    .url
+                    .as_deref()
+                    .and_then(|raw| url::Url::parse(raw.trim()).ok())
+                    .is_some_and(|u| matches_url(&u, c)),
+                Pending::Url(_) => false,
+            })
+    }
+
+    fn is_duplicate_browser_url(
+        &mut self,
+        url: &url::Url,
+        final_url: Option<&url::Url>,
+        post: Option<&str>,
+    ) -> bool {
+        if self.has_pending_browser_url(url, final_url, post) {
+            return true;
+        }
+        let keys = browser_url_dedup_keys(url, final_url, post);
+        self.browser_dedup
+            .check_and_record(keys.iter().map(String::as_str), Instant::now())
+    }
+
+    fn has_pending_browser_import(&self, url: &url::Url, name: &str, size: u64) -> bool {
+        let matches_import = |u: &url::Url, c: &ipc::Command| {
+            c.user_agent.is_some()
+                && c.import_file.is_some()
+                && u == url
+                && c.name.as_deref() == Some(name)
+                && c.size == Some(size)
+        };
+        self.file_info
+            .as_ref()
+            .is_some_and(|fi| matches_import(&fi.url, &fi.context))
+            || self
+                .file_info_waiting
+                .iter()
+                .any(|(new, c)| matches_import(&new.url, c))
+    }
+
     /// Download File Info for an address from Add URL, the browser (`context`) or the command
     /// line. One at a time: another that arrives meanwhile waits its turn (the browser has
     /// already given its own copy up, so none may be dropped).
@@ -9571,6 +9811,34 @@ impl App {
                         self.stop(id);
                         self.after_stop.push((id, None));
                     }
+                    if fi.context.user_agent.is_some() {
+                        if fi.context.import_file.is_some() {
+                            let name = fi.context.name.as_deref().unwrap_or("");
+                            let size = fi.context.size.unwrap_or(0);
+                            let keys = browser_import_dedup_keys(&fi.url, name, size, None);
+                            self.browser_dedup.forget(
+                                keys.iter().map(String::as_str),
+                                Instant::now(),
+                                BROWSER_CANCEL_REOPEN_MIN_AGE,
+                            );
+                        } else {
+                            let final_url = fi
+                                .context
+                                .final_url
+                                .as_deref()
+                                .and_then(|u| url::Url::parse(u).ok());
+                            let keys = browser_url_dedup_keys(
+                                &fi.url,
+                                final_url.as_ref(),
+                                fi.context.post.as_deref(),
+                            );
+                            self.browser_dedup.forget(
+                                keys.iter().map(String::as_str),
+                                Instant::now(),
+                                BROWSER_CANCEL_REOPEN_MIN_AGE,
+                            );
+                        }
+                    }
                     if fi.context.import_move
                         && let Some(src) = fi.context.import_file.as_deref()
                     {
@@ -10376,5 +10644,138 @@ mod mark_finished_tests {
             assert!(zone.contains("ZoneId=3"), "{zone}");
             assert!(zone.contains("HostUrl=https://videos.test/v"), "{zone}");
         }
+    }
+}
+
+#[cfg(test)]
+mod browser_dedup_tests {
+    use super::{
+        BROWSER_CANCEL_REOPEN_MIN_AGE, BROWSER_DEDUP_WINDOW, BrowserDedup,
+        browser_import_dedup_keys, browser_url_dedup_keys, urls_match_browser_handoff,
+    };
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn duplicate_within_window_is_dropped_and_allowed_after_expiry() {
+        let mut dedup = BrowserDedup::default();
+        let t0 = Instant::now();
+        let url = url::Url::parse("https://example.test/Magisk-v31.1.apk").unwrap();
+        let keys = browser_url_dedup_keys(&url, None, None);
+
+        assert!(!dedup.check_and_record(keys.iter().map(String::as_str), t0));
+        assert!(dedup.check_and_record(
+            keys.iter().map(String::as_str),
+            t0 + Duration::from_millis(50)
+        ));
+        assert!(!dedup.check_and_record(
+            keys.iter().map(String::as_str),
+            t0 + BROWSER_DEDUP_WINDOW + Duration::from_millis(1)
+        ));
+    }
+
+    #[test]
+    fn url_and_final_url_cross_match_across_extensions() {
+        let mut dedup = BrowserDedup::default();
+        let t0 = Instant::now();
+        let url_a = url::Url::parse("https://github.com/a/releases/download/v1/app.apk").unwrap();
+        let final_b =
+            url::Url::parse("https://objects.githubusercontent.com/github-production/app.apk")
+                .unwrap();
+
+        let keys_ext1 = browser_url_dedup_keys(&url_a, Some(&final_b), None);
+        let keys_ext2 = browser_url_dedup_keys(&final_b, None, None);
+        assert!(!dedup.check_and_record(keys_ext1.iter().map(String::as_str), t0));
+        assert!(dedup.check_and_record(
+            keys_ext2.iter().map(String::as_str),
+            t0 + Duration::from_millis(10)
+        ));
+
+        assert!(urls_match_browser_handoff(
+            &url_a,
+            Some(final_b.as_str()),
+            None,
+            &final_b,
+            None,
+            None,
+        ));
+        assert!(urls_match_browser_handoff(
+            &final_b,
+            None,
+            None,
+            &url_a,
+            Some(&final_b),
+            None,
+        ));
+    }
+
+    #[test]
+    fn different_post_bodies_are_not_deduplicated() {
+        let mut dedup = BrowserDedup::default();
+        let t0 = Instant::now();
+        let url = url::Url::parse("https://example.test/export").unwrap();
+        let k1 = browser_url_dedup_keys(&url, None, Some("id=1"));
+        let k2 = browser_url_dedup_keys(&url, None, Some("id=2"));
+        let k1_dup = browser_url_dedup_keys(&url, None, Some("id=1"));
+
+        assert!(!dedup.check_and_record(k1.iter().map(String::as_str), t0));
+        assert!(dedup.check_and_record(
+            k1_dup.iter().map(String::as_str),
+            t0 + Duration::from_millis(20)
+        ));
+        assert!(!dedup.check_and_record(
+            k2.iter().map(String::as_str),
+            t0 + Duration::from_millis(20)
+        ));
+    }
+
+    #[test]
+    fn forget_respects_min_age_before_reopening_after_cancel() {
+        let mut dedup = BrowserDedup::default();
+        let t0 = Instant::now();
+        let url = url::Url::parse("https://example.test/file.zip").unwrap();
+        let keys = browser_url_dedup_keys(&url, None, None);
+
+        assert!(!dedup.check_and_record(keys.iter().map(String::as_str), t0));
+        // Too soon (< 500ms): burst still protected.
+        dedup.forget(
+            keys.iter().map(String::as_str),
+            t0 + Duration::from_millis(100),
+            BROWSER_CANCEL_REOPEN_MIN_AGE,
+        );
+        assert!(dedup.check_and_record(
+            keys.iter().map(String::as_str),
+            t0 + Duration::from_millis(200)
+        ));
+
+        // After >= 500ms: user cancelled and re-clicked, so re-click is allowed.
+        dedup.forget(
+            keys.iter().map(String::as_str),
+            t0 + BROWSER_CANCEL_REOPEN_MIN_AGE,
+            BROWSER_CANCEL_REOPEN_MIN_AGE,
+        );
+        assert!(!dedup.check_and_record(
+            keys.iter().map(String::as_str),
+            t0 + BROWSER_CANCEL_REOPEN_MIN_AGE + Duration::from_millis(10)
+        ));
+    }
+
+    #[test]
+    fn import_dedup_keys_distinguish_files_and_match_duplicates() {
+        let mut dedup = BrowserDedup::default();
+        let t0 = Instant::now();
+        let page = url::Url::parse("https://chat.zalo.me/").unwrap();
+        let f1 = browser_import_dedup_keys(&page, "a.pdf", 1024, None);
+        let f2 = browser_import_dedup_keys(&page, "b.pdf", 1024, None);
+        let f1_dup = browser_import_dedup_keys(&page, "a.pdf", 1024, None);
+
+        assert!(!dedup.check_and_record(f1.iter().map(String::as_str), t0));
+        assert!(dedup.check_and_record(f1_dup.iter().map(String::as_str), t0));
+        assert!(!dedup.check_and_record(f2.iter().map(String::as_str), t0));
+
+        let local1 = browser_import_dedup_keys(&page, "doc.pdf", 2048, Some("C:\\dl\\doc.pdf"));
+        let local1_dup =
+            browser_import_dedup_keys(&page, "doc (1).pdf", 2048, Some("C:\\dl\\doc.pdf"));
+        assert!(!dedup.check_and_record(local1.iter().map(String::as_str), t0));
+        assert!(dedup.check_and_record(local1_dup.iter().map(String::as_str), t0));
     }
 }
