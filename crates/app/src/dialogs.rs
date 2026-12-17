@@ -470,6 +470,10 @@ fn dialog_window<T>(
 /// text boxes start afresh).
 fn forget_window(ctx: &egui::Context, vid: ViewportId, key: egui::Id) {
     let opened = opening_key_of(vid);
+    #[cfg(windows)]
+    if let Some(h) = ctx.data(|d| d.get_temp::<isize>(key.with("hwnd"))) {
+        crate::win32::forget_caption(h);
+    }
     ctx.data_mut(|d| {
         let n = d.get_temp::<u64>(opened).unwrap_or(0);
         d.insert_temp(opened, n + 1);
@@ -840,6 +844,9 @@ impl AddUrl {
 
 pub struct FileInfo {
     pub url: Url,
+    pub orig_url: Url,
+    pub orig_final_url: Option<String>,
+    pub orig_post: Option<String>,
     pub login: Option<(String, String)>,
     /// Shown relative to the user profile, like IDM (`Downloads\Video\a.mp4`).
     pub save_as: String,
@@ -913,6 +920,9 @@ impl FileInfo {
         ctx: &egui::Context,
     ) -> Self {
         let direct = crate::debrid::browser_started(&context);
+        let orig_url = new.url.clone();
+        let orig_final_url = context.final_url.clone();
+        let orig_post = context.post.clone();
         let through = route.through(&new.url);
         let from_browser = context
             .name
@@ -950,6 +960,9 @@ impl FileInfo {
             rt: rt.clone(),
             request,
             url: new.url,
+            orig_url,
+            orig_final_url,
+            orig_post,
             login: new.login,
             save_as,
             category,
@@ -1538,7 +1551,7 @@ impl FileInfo {
                 // Escape closes an open drop list first, then the dialog.
                 let key =
                     |k| !folders_were_open && !category_was_open && ui.input(|i| i.key_pressed(k));
-                if cancel.clicked() || key(egui::Key::Escape) {
+                let wants = if cancel.clicked() || key(egui::Key::Escape) {
                     Outcome::Closed
                 } else if blocked.is_some() {
                     Outcome::Open
@@ -1548,6 +1561,22 @@ impl FileInfo {
                     Outcome::Done(Start::Later)
                 } else {
                     Outcome::Open
+                };
+                match wants {
+                    Outcome::Done(which) if self.asking.is_none() => {
+                        let folder = self
+                            .dest()
+                            .parent()
+                            .map(Path::to_path_buf)
+                            .unwrap_or_default();
+                        if folder.as_os_str().is_empty() || folder.is_dir() {
+                            Outcome::Done(which)
+                        } else {
+                            self.asking = Some((CreateFolder::new(folder), which));
+                            Outcome::Open
+                        }
+                    }
+                    other => other,
                 }
             },
         )

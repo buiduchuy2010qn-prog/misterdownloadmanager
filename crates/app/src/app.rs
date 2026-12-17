@@ -414,20 +414,20 @@ fn at_login(since: Duration, icon: Option<Duration>, host: bool) -> AtLogin {
 
 /// Ignore identical browser download handoffs arriving within this window (e.g. when two
 /// browser extensions or rapid double-triggers fire on the same click).
-const BROWSER_DEDUP_WINDOW: Duration = Duration::from_secs(4);
+const BROWSER_DEDUP_WINDOW: Duration = Duration::from_secs(3);
 /// Re-clicking a link after cancelling `Download File Info` should work immediately once the
 /// dialog stayed open briefly, while simultaneous 2nd-extension bursts still get dropped.
 const BROWSER_CANCEL_REOPEN_MIN_AGE: Duration = Duration::from_millis(500);
 
 #[derive(Default)]
 struct BrowserDedup {
-    recent: Vec<(String, Instant)>,
+    recent: Vec<(String, Instant, Duration)>,
 }
 
 impl BrowserDedup {
     fn prune(&mut self, now: Instant) {
         self.recent
-            .retain(|(_, at)| now.saturating_duration_since(*at) < BROWSER_DEDUP_WINDOW);
+            .retain(|(_, at, ttl)| now.saturating_duration_since(*at) < *ttl);
     }
 
     fn check_and_record<'a>(
@@ -442,12 +442,12 @@ impl BrowserDedup {
         }
         if keys
             .iter()
-            .any(|k| self.recent.iter().any(|(seen, _)| seen == k))
+            .any(|k| self.recent.iter().any(|(seen, _, _)| seen == k))
         {
             return true;
         }
         for k in keys {
-            self.recent.push((k.to_owned(), now));
+            self.recent.push((k.to_owned(), now, BROWSER_DEDUP_WINDOW));
         }
         false
     }
@@ -462,8 +462,15 @@ impl BrowserDedup {
         if keys.is_empty() {
             return;
         }
-        self.recent.retain(|(seen, at)| {
-            !keys.iter().any(|k| seen == k) || now.saturating_duration_since(*at) < min_age
+        self.recent.retain_mut(|(seen, at, ttl)| {
+            if !keys.iter().any(|k| seen == k) {
+                return true;
+            }
+            if now.saturating_duration_since(*at) >= min_age {
+                return false;
+            }
+            *ttl = (*ttl).min(min_age);
+            true
         });
     }
 }
@@ -758,6 +765,8 @@ pub struct App {
     duplicates_waiting: std::collections::VecDeque<(u64, Pending, dialogs::Duplicate)>,
     /// The next duplicate check is passed (the user chose to add it anyway).
     duplicate_cleared: bool,
+    /// Duplicate dialog closed this frame: the next waiting one opens after a 1-frame gap.
+    duplicate_closed: bool,
     /// Recent browser handoff signatures, deduplicating simultaneous triggers (e.g. dual extensions).
     browser_dedup: BrowserDedup,
     downloads: PathBuf,
@@ -1401,6 +1410,7 @@ impl App {
             duplicate: None,
             duplicates_waiting: Default::default(),
             duplicate_cleared: false,
+            duplicate_closed: false,
             browser_dedup: BrowserDedup::default(),
             downloads,
             dirty: false,
@@ -2135,10 +2145,15 @@ impl App {
                         notices: i.notices.clone(),
                         seen: false,
                     });
+                } else if self.fdm_mode() && self.main_window_obscured() && !crate::offscreen() {
+                    let ctx = self.ui_ctx.clone();
+                    self.show_window(&ctx);
                 }
             } else if !live {
                 self.start(id, true);
-            } else if !self.progress.iter().any(|p| p.id == id) {
+            } else if (!self.fdm_mode() || self.main_window_obscured())
+                && !self.progress.iter().any(|p| p.id == id)
+            {
                 self.progress
                     .push(Progress::new(id, self.settings.show_complete));
             }
@@ -2968,17 +2983,10 @@ impl App {
             && !self.duplicate_cleared
             && self.is_duplicate_browser_url(&url, final_url.as_ref(), cmd.post.as_deref())
         {
-            if let Some(fi) = &self.file_info
-                && urls_match_browser_handoff(
-                    &fi.url,
-                    fi.context.final_url.as_deref(),
-                    fi.context.post.as_deref(),
-                    &url,
-                    final_url.as_ref(),
-                    cmd.post.as_deref(),
-                )
-            {
+            if self.file_info.is_some() {
                 self.lift_file_info(ctx);
+            } else if self.duplicate.is_some() {
+                self.lift_duplicate(ctx);
             }
             tracing::info!("ignoring duplicate browser handoff for {url}");
             return;
@@ -3559,7 +3567,10 @@ impl App {
         item.error = None;
         item.last_try = Some(model::now_stamp());
         self.dirty = true;
-        if show && !self.fdm_mode() && !self.progress.iter().any(|p| p.id == id) {
+        if show
+            && (!self.fdm_mode() || self.main_window_obscured())
+            && !self.progress.iter().any(|p| p.id == id)
+        {
             self.progress
                 .push(Progress::new(id, self.settings.show_complete));
         }
@@ -4463,7 +4474,10 @@ impl App {
             }
         }
         self.dirty = true;
-        if show && !self.fdm_mode() && !self.progress.iter().any(|p| p.id == id) {
+        if show
+            && (!self.fdm_mode() || self.main_window_obscured())
+            && !self.progress.iter().any(|p| p.id == id)
+        {
             self.progress
                 .push(Progress::new(id, self.settings.show_complete));
         }
@@ -4551,7 +4565,10 @@ impl App {
             }
         }
         self.dirty = true;
-        if show && !self.fdm_mode() && !self.progress.iter().any(|p| p.id == id) {
+        if show
+            && (!self.fdm_mode() || self.main_window_obscured())
+            && !self.progress.iter().any(|p| p.id == id)
+        {
             self.progress
                 .push(Progress::new(id, self.settings.show_complete));
         }
@@ -4751,7 +4768,10 @@ impl App {
         item.error = None;
         item.last_try = Some(model::now_stamp());
         self.dirty = true;
-        if show && !self.fdm_mode() && !self.progress.iter().any(|p| p.id == id) {
+        if show
+            && (!self.fdm_mode() || self.main_window_obscured())
+            && !self.progress.iter().any(|p| p.id == id)
+        {
             self.progress
                 .push(Progress::new(id, self.settings.show_complete));
         }
@@ -4878,7 +4898,10 @@ impl App {
         item.error = None;
         item.last_try = Some(model::now_stamp());
         self.dirty = true;
-        if show && !self.fdm_mode() && !self.progress.iter().any(|p| p.id == id) {
+        if show
+            && (!self.fdm_mode() || self.main_window_obscured())
+            && !self.progress.iter().any(|p| p.id == id)
+        {
             self.progress
                 .push(Progress::new(id, self.settings.show_complete));
         }
@@ -8270,25 +8293,73 @@ impl App {
                 .any(|(new, c)| matches_import(&new.url, c))
     }
 
+    fn main_window_obscured(&self) -> bool {
+        self.hidden || self.ui_ctx.input(|i| i.viewport().minimized == Some(true))
+    }
+
+    /// Restore and lift an already-open dialog window above the browser once it has been shown,
+    /// avoiding Frame-1 flash before winit finishes applying the initial theme.
+    fn lift_dialog(ctx: &egui::Context, id: &str, title: &str) {
+        #[cfg(not(windows))]
+        let _ = title;
+        let key = egui::Id::unique(("dialog-pos", id));
+        let shown = ctx.data(|d| d.get_temp::<bool>(key.with("shown")).unwrap_or(false));
+        if !shown {
+            return;
+        }
+        crate::dialogs::raise(ctx, crate::dialogs::dialog_viewport(id));
+        #[cfg(windows)]
+        crate::win32::bring_to_front(crate::i18n::t(title));
+        ctx.request_repaint();
+        ctx.request_ui_pass(egui::ViewportId::ROOT);
+    }
+
     /// Restore and lift an already-open Download File Info window above the browser so incoming
     /// downloads never appear silently ignored behind an unclosed earlier dialog.
     fn lift_file_info(&self, ctx: &egui::Context) {
-        if self.file_info.is_none() {
+        if self.file_info.is_some() {
+            Self::lift_dialog(ctx, "file-info", "Download File Info");
+        }
+    }
+
+    fn lift_duplicate(&self, ctx: &egui::Context) {
+        if self.duplicate.is_some() {
+            Self::lift_dialog(ctx, "duplicate", "Duplicate download link");
+        }
+    }
+
+    fn forget_browser_command(&mut self, cmd: &ipc::Command) {
+        if cmd.user_agent.is_none() {
             return;
         }
-        crate::dialogs::raise(ctx, crate::dialogs::dialog_viewport("file-info"));
-        #[cfg(windows)]
-        crate::win32::bring_to_front(crate::i18n::t("Download File Info"));
-        ctx.request_repaint();
+        let Some(url) = cmd
+            .url
+            .as_deref()
+            .and_then(|u| url::Url::parse(u.trim()).ok())
+        else {
+            return;
+        };
+        let final_url = cmd
+            .final_url
+            .as_deref()
+            .and_then(|u| url::Url::parse(u).ok());
+        let keys = browser_url_dedup_keys(&url, final_url.as_ref(), cmd.post.as_deref());
+        self.browser_dedup.forget(
+            keys.iter().map(String::as_str),
+            Instant::now(),
+            BROWSER_CANCEL_REOPEN_MIN_AGE,
+        );
     }
 
     /// Download File Info for an address from Add URL, the browser (`context`) or the command
     /// line. One at a time: another that arrives meanwhile waits its turn (the browser has
     /// already given its own copy up, so none may be dropped).
     fn open_file_info(&mut self, new: dialogs::NewUrl, context: ipc::Command, ctx: &egui::Context) {
-        if self.file_info.is_some() {
+        if self.file_info.is_some() || self.file_info_closed {
             self.file_info_waiting.push_back((new, context));
-            self.lift_file_info(ctx);
+            if self.file_info.is_some() {
+                self.lift_file_info(ctx);
+            }
             return;
         }
         let direct = crate::debrid::browser_started(&context);
@@ -8345,10 +8416,14 @@ impl App {
                 // One question at a time; the others wait their turn (a second link while the
                 // first was asked was dropped).
                 let ask = (dup, pending(), dialogs::Duplicate::new(name));
-                if self.duplicate.is_none() {
+                if self.duplicate.is_none() && !self.duplicate_closed {
                     self.duplicate = Some(ask);
                 } else {
                     self.duplicates_waiting.push_back(ask);
+                    if self.duplicate.is_some() {
+                        let ctx = self.ui_ctx.clone();
+                        self.lift_duplicate(&ctx);
+                    }
                 }
                 false
             }
@@ -8417,9 +8492,14 @@ impl App {
             });
         } else if i.live.is_none() {
             self.start(id, true);
-        } else if !self.progress.iter().any(|p| p.id == id) {
+        } else if (!self.fdm_mode() || self.main_window_obscured())
+            && !self.progress.iter().any(|p| p.id == id)
+        {
             self.progress
                 .push(Progress::new(id, self.settings.show_complete));
+        } else if self.fdm_mode() && !crate::offscreen() {
+            let ctx = self.ui_ctx.clone();
+            self.show_window(&ctx);
         }
     }
 
@@ -9237,13 +9317,30 @@ impl App {
     fn dialogs(&mut self, ctx: &egui::Context) {
         self.help_dialogs(ctx);
         if self.duplicate.is_none() {
-            self.duplicate = self.duplicates_waiting.pop_front();
+            if std::mem::take(&mut self.duplicate_closed) {
+                if !self.duplicates_waiting.is_empty() {
+                    ctx.request_repaint();
+                    ctx.request_ui_pass(egui::ViewportId::ROOT);
+                }
+            } else {
+                self.duplicate = self.duplicates_waiting.pop_front();
+            }
         }
         if let Some((_, _, d)) = &mut self.duplicate {
             match d.show(ctx) {
                 Outcome::Open => {}
-                Outcome::Closed => self.duplicate = None,
+                Outcome::Closed => {
+                    self.duplicate_closed = true;
+                    ctx.request_repaint();
+                    ctx.request_ui_pass(egui::ViewportId::ROOT);
+                    if let Some((_, Pending::Command(cmd), _)) = self.duplicate.take() {
+                        self.forget_browser_command(&cmd);
+                    }
+                }
                 Outcome::Done(choice) => {
+                    self.duplicate_closed = true;
+                    ctx.request_repaint();
+                    ctx.request_ui_pass(egui::ViewportId::ROOT);
                     if let Some((dup, pending, _)) = self.duplicate.take() {
                         self.resolve_duplicate(dup, pending, choice, ctx);
                     }
@@ -9677,6 +9774,7 @@ impl App {
         if self.torrent_dlg.is_none() && !self.torrent_waiting.is_empty() {
             if std::mem::take(&mut self.torrent_closed) {
                 ctx.request_repaint();
+                ctx.request_ui_pass(egui::ViewportId::ROOT);
             } else {
                 while self.torrent_dlg.is_none()
                     && let Some((source, remote)) = self.torrent_waiting.pop_front()
@@ -9685,10 +9783,14 @@ impl App {
                 }
             }
         }
+        let mut cancelled_source = None;
         if let Some(t) = &mut self.torrent_dlg {
             let closed = match t.show(ctx, &self.rt) {
                 Outcome::Open => false,
-                Outcome::Closed => true,
+                Outcome::Closed => {
+                    cancelled_source = Some(t.source().to_owned());
+                    true
+                }
                 Outcome::Done(add) => {
                     self.torrent_dlg = None;
                     self.add_torrent(add);
@@ -9699,7 +9801,16 @@ impl App {
                 self.torrent_dlg = None;
                 self.torrent_closed = true;
                 ctx.request_repaint();
+                ctx.request_ui_pass(egui::ViewportId::ROOT);
             }
+        }
+        if let Some(src) = cancelled_source {
+            let key = format!("magnet:{}", src.trim());
+            self.browser_dedup.forget(
+                [key.as_str()],
+                Instant::now(),
+                BROWSER_CANCEL_REOPEN_MIN_AGE,
+            );
         }
         if let Some(g) = &mut self.gallery_dlg {
             match g.show(ctx, &self.rt) {
@@ -9859,21 +9970,33 @@ impl App {
                                 BROWSER_CANCEL_REOPEN_MIN_AGE,
                             );
                         } else {
-                            let final_url = fi
-                                .context
-                                .final_url
-                                .as_deref()
-                                .and_then(|u| url::Url::parse(u).ok());
-                            let keys = browser_url_dedup_keys(
-                                &fi.url,
-                                final_url.as_ref(),
-                                fi.context.post.as_deref(),
+                            let forget_pair =
+                                |dedup: &mut BrowserDedup,
+                                 u: &url::Url,
+                                 f: Option<&str>,
+                                 p: Option<&str>| {
+                                    let fu = f.and_then(|raw| url::Url::parse(raw).ok());
+                                    let keys = browser_url_dedup_keys(u, fu.as_ref(), p);
+                                    dedup.forget(
+                                        keys.iter().map(String::as_str),
+                                        Instant::now(),
+                                        BROWSER_CANCEL_REOPEN_MIN_AGE,
+                                    );
+                                };
+                            forget_pair(
+                                &mut self.browser_dedup,
+                                &fi.orig_url,
+                                fi.orig_final_url.as_deref(),
+                                fi.orig_post.as_deref(),
                             );
-                            self.browser_dedup.forget(
-                                keys.iter().map(String::as_str),
-                                Instant::now(),
-                                BROWSER_CANCEL_REOPEN_MIN_AGE,
-                            );
+                            if fi.url != fi.orig_url {
+                                forget_pair(
+                                    &mut self.browser_dedup,
+                                    &fi.url,
+                                    fi.context.final_url.as_deref(),
+                                    fi.context.post.as_deref(),
+                                );
+                            }
                         }
                     }
                     if fi.context.import_move
@@ -10043,6 +10166,7 @@ impl App {
         self.network_adapter_tick(ctx);
         self.debrid_tick();
         self.poll(ctx);
+        self.finish_stopped();
         self.poll_remote_torrents();
         // What failed in any window, told here (dialogs::tell).
         if let Some((title, text)) = dialogs::told().pop() {
@@ -10054,6 +10178,11 @@ impl App {
             self.auto_update_check(ctx);
             self.watch_clipboard(ctx);
             self.tray(ctx);
+            if (self.hidden || ctx.input(|i| i.viewport().minimized == Some(true)))
+                && self.has_pending_ui()
+            {
+                ctx.request_ui_pass(egui::ViewportId::ROOT);
+            }
             // The taskbar button's green bar: everything running, as one.
             #[cfg(windows)]
             crate::win32::taskbar_progress(crate::MAIN_TITLE, self.overall_progress());
@@ -10172,6 +10301,27 @@ impl App {
 type Unseen = (url::Url, Option<(String, String)>, ipc::Command);
 
 impl App {
+    fn has_pending_ui(&self) -> bool {
+        self.file_info.is_some()
+            || !self.file_info_waiting.is_empty()
+            || self.file_info_closed
+            || self.duplicate.is_some()
+            || !self.duplicates_waiting.is_empty()
+            || self.duplicate_closed
+            || !self.complete.is_empty()
+            || !self.progress.is_empty()
+            || self.notice.is_some()
+            || self.limit_notice.is_some()
+            || self.extracts.ask.is_some()
+            || self.extracts.needs_7zip.is_some()
+            || self.updates.is_some()
+            || self.torrent_dlg.is_some()
+            || !self.torrent_waiting.is_empty()
+            || self.torrent_closed
+            || self.queue_pick.is_some()
+            || self.turn_off.is_some()
+    }
+
     /// Quitting: downloads the browser handed over that never got their Download File Info
     /// (waiting their turn, or arriving at the last moment) go to the main queue as Download
     /// Later, not lost (the browser gave its own copy up). Commands after this get "gone".
@@ -10271,6 +10421,23 @@ impl Drop for App {
         self.extracts.stop();
         // No wake for a queue MDM won't be there to start (Linux's alarm would outlive it).
         self.wake.clear();
+        for (id, then) in std::mem::take(&mut self.after_stop) {
+            if then.is_none() {
+                let cleanup = self.items.iter_mut().find(|i| i.id == id).map(|item| {
+                    if let Some(live) = item.live.take() {
+                        live.dl.cancel();
+                    }
+                    (item.dest.clone(), item.status == Status::Complete)
+                });
+                if let Some((old, complete)) = cleanup {
+                    remove_files_of(&old, complete);
+                    self.items.retain(|i| i.id != id);
+                    for q in &mut self.queues {
+                        q.items.retain(|i| *i != id);
+                    }
+                }
+            }
+        }
         self.keep_unseen();
         // The feeds as last handed to their saver.
         self.rss_saver.flush();
@@ -10770,7 +10937,7 @@ mod browser_dedup_tests {
         let keys = browser_url_dedup_keys(&url, None, None);
 
         assert!(!dedup.check_and_record(keys.iter().map(String::as_str), t0));
-        // Too soon (< 500ms): burst still protected.
+        // Fast cancel (< 500ms): burst still protected before 500ms...
         dedup.forget(
             keys.iter().map(String::as_str),
             t0 + Duration::from_millis(100),
@@ -10780,16 +10947,27 @@ mod browser_dedup_tests {
             keys.iter().map(String::as_str),
             t0 + Duration::from_millis(200)
         ));
+        // ...but TTL is clamped to 500ms so re-clicks aren't swallowed for the full window.
+        assert!(!dedup.check_and_record(
+            keys.iter().map(String::as_str),
+            t0 + BROWSER_CANCEL_REOPEN_MIN_AGE + Duration::from_millis(1)
+        ));
 
-        // After >= 500ms: user cancelled and re-clicked, so re-click is allowed.
+        // Normal cancel (>= 500ms): entry removed immediately so re-click opens right away.
+        assert!(!dedup.check_and_record(
+            keys.iter().map(String::as_str),
+            t0 + Duration::from_millis(600)
+        ));
         dedup.forget(
             keys.iter().map(String::as_str),
-            t0 + BROWSER_CANCEL_REOPEN_MIN_AGE,
+            t0 + Duration::from_millis(600) + BROWSER_CANCEL_REOPEN_MIN_AGE,
             BROWSER_CANCEL_REOPEN_MIN_AGE,
         );
         assert!(!dedup.check_and_record(
             keys.iter().map(String::as_str),
-            t0 + BROWSER_CANCEL_REOPEN_MIN_AGE + Duration::from_millis(10)
+            t0 + Duration::from_millis(600)
+                + BROWSER_CANCEL_REOPEN_MIN_AGE
+                + Duration::from_millis(10)
         ));
     }
 
