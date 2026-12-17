@@ -12,6 +12,10 @@ Each release's notes on GitHub come from its section here (`## [X.Y.Z]`, see
 - **Prevent duplicate download dialogs & `(1)` duplicate files on single browser clicks:**
   - Added browser-handoff burst deduplication (`BrowserDedup`) across HTTP/FTP, magnet/`.torrent`, `blob:`/`data:` staged imports, and failed browser-download reports so simultaneous capture bursts (such as having both the Chrome Web Store extension and the local unpacked extension enabled in the same browser profile, or accidental rapid double-triggers) only open one *Download File Info* dialog and download the file once.
   - Deduplication cross-matches `url` and `finalUrl` (handling differences between extension versions), respects distinct POST bodies, checks pending `Download File Info` and `Duplicate download link` queues, frees any duplicate temp staging files cleanly, and allows immediate re-downloads if the user cancels *Download File Info* and clicks the link again.
+- **Stop downloading before confirmation (`Cancel` never downloads) & fix buried/stuck dialogs:**
+  - Turned *"Start downloading immediately while displaying Download File Info dialog"* (`start_immediately`) **off** by default with a one-time migration so clicking **Cancel** never downloads bytes or writes files to disk beforehand (users who want pre-fetching can re-enable it anytime in *Options → Downloads*).
+  - Automatically restore and lift an already-open *Download File Info* dialog (`bring_to_front`) above the browser whenever another download arrives while an earlier dialog is still open or minimized.
+  - Give *Download File Info* a clean 1-frame close gap before popping queued waiting dialogs (`file_info_closed`) so clicking **Start Download** or **Cancel** never glitches or freezes the dialog window.
 
 ## [0.5.14] - 2026-11-22
 

@@ -232,6 +232,30 @@ pub fn show_hidden(title: &str) {
     }
 }
 
+/// Restore (if minimized or hidden) and lift our window titled `title` above other programs'
+/// windows (e.g. when a new download arrives while an earlier Download File Info is still open
+/// behind the browser).
+pub fn bring_to_front(title: &str) {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        IsIconic, IsWindowVisible, SW_RESTORE, SW_SHOWNOACTIVATE, ShowWindow,
+    };
+    if crate::offscreen() {
+        return;
+    }
+    let Some(hwnd) = find_own_window(title) else {
+        return;
+    };
+    // SAFETY: our own window, on its thread.
+    unsafe {
+        if IsIconic(hwnd) != 0 {
+            ShowWindow(hwnd, SW_RESTORE);
+        } else if IsWindowVisible(hwnd) == 0 {
+            ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+        }
+        above_others(hwnd);
+    }
+}
+
 /// Whether a window just shown goes above the others ([`come_forward`]): it isn't the foreground
 /// window, isn't minimized, and isn't topmost already (a question, a notice: lifting it would
 /// end its topmost).

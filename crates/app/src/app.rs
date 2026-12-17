@@ -565,6 +565,9 @@ pub struct App {
     file_info: Option<FileInfo>,
     /// Addresses (and their browser context) waiting for Download File Info to close.
     file_info_waiting: std::collections::VecDeque<(dialogs::NewUrl, ipc::Command)>,
+    /// Download File Info closed this frame: the next waiting one opens after a frame without it
+    /// so winit destroys the old OS window cleanly instead of reusing a wiped HWND.
+    file_info_closed: bool,
     /// Download File Info's open answers, for the download each was given to (by id) to start
     /// from (#28: a one-time link refuses a second request).
     kept_answers: std::collections::HashMap<u64, mdm_engine::KeptAnswer>,
@@ -1310,6 +1313,7 @@ impl App {
             update_checked_this_run: None,
             file_info: None,
             file_info_waiting: Default::default(),
+            file_info_closed: false,
             kept_answers: Default::default(),
             progress: Vec::new(),
             complete: Vec::new(),
@@ -2974,7 +2978,7 @@ impl App {
                     cmd.post.as_deref(),
                 )
             {
-                let _ = crate::dialogs::focus_when_shown(ctx, "file-info");
+                self.lift_file_info(ctx);
             }
             tracing::info!("ignoring duplicate browser handoff for {url}");
             return;
@@ -3087,11 +3091,15 @@ impl App {
                 file_size,
                 (!cmd.import_move).then_some(src_raw.as_str()),
             );
-            if self.has_pending_browser_import(&url, &name, file_size)
+            let pending = self.has_pending_browser_import(&url, &name, file_size);
+            if pending
                 || self
                     .browser_dedup
                     .check_and_record(keys.iter().map(String::as_str), Instant::now())
             {
+                if pending {
+                    self.lift_file_info(ctx);
+                }
                 if cmd.import_move {
                     let _ = std::fs::remove_file(&src);
                 }
@@ -8262,12 +8270,25 @@ impl App {
                 .any(|(new, c)| matches_import(&new.url, c))
     }
 
+    /// Restore and lift an already-open Download File Info window above the browser so incoming
+    /// downloads never appear silently ignored behind an unclosed earlier dialog.
+    fn lift_file_info(&self, ctx: &egui::Context) {
+        if self.file_info.is_none() {
+            return;
+        }
+        crate::dialogs::raise(ctx, crate::dialogs::dialog_viewport("file-info"));
+        #[cfg(windows)]
+        crate::win32::bring_to_front(crate::i18n::t("Download File Info"));
+        ctx.request_repaint();
+    }
+
     /// Download File Info for an address from Add URL, the browser (`context`) or the command
     /// line. One at a time: another that arrives meanwhile waits its turn (the browser has
     /// already given its own copy up, so none may be dropped).
     fn open_file_info(&mut self, new: dialogs::NewUrl, context: ipc::Command, ctx: &egui::Context) {
         if self.file_info.is_some() {
             self.file_info_waiting.push_back((new, context));
+            self.lift_file_info(ctx);
             return;
         }
         let direct = crate::debrid::browser_started(&context);
@@ -8285,6 +8306,7 @@ impl App {
         fi.remember = self.settings.change_folder_on_last;
         fi.folders = self.settings.folder_history.clone();
         self.file_info = Some(fi);
+        self.file_info_closed = false;
     }
 
     /// Options → Downloads → "If a duplicate download link is added": true when adding `url`
@@ -9775,6 +9797,18 @@ impl App {
                 }
             }
         }
+        // The next download that waited for Download File Info opens on the frame after the old
+        // dialog closed, giving winit a clean pass without the viewport to destroy its OS window.
+        if self.file_info.is_none() {
+            if std::mem::take(&mut self.file_info_closed) {
+                if !self.file_info_waiting.is_empty() {
+                    ctx.request_repaint();
+                    ctx.request_ui_pass(egui::ViewportId::ROOT);
+                }
+            } else if let Some((new, context)) = self.file_info_waiting.pop_front() {
+                self.open_file_info(new, context, ctx);
+            }
+        }
         if let Some(mut fi) = self.file_info.take() {
             self.start_early(&mut fi);
             let out = fi.show(ctx, &mut self.icons);
@@ -9807,6 +9841,9 @@ impl App {
             match out {
                 Outcome::Open => self.file_info = Some(fi),
                 Outcome::Closed => {
+                    self.file_info_closed = true;
+                    ctx.request_repaint();
+                    ctx.request_ui_pass(egui::ViewportId::ROOT);
                     if let Some(id) = fi.early {
                         self.stop(id);
                         self.after_stop.push((id, None));
@@ -9846,6 +9883,9 @@ impl App {
                     }
                 }
                 Outcome::Done(start) => {
+                    self.file_info_closed = true;
+                    ctx.request_repaint();
+                    ctx.request_ui_pass(egui::ViewportId::ROOT);
                     if fi.context.import_file.is_some() {
                         if let Some((cat, dir)) = fi.remembered() {
                             self.settings.keep_category_dir(
@@ -9871,12 +9911,6 @@ impl App {
                     }
                 }
             }
-        }
-        // The next download that waited for Download File Info.
-        if self.file_info.is_none()
-            && let Some((new, context)) = self.file_info_waiting.pop_front()
-        {
-            self.open_file_info(new, context, ctx);
         }
         self.finish_stopped();
         let mut actions = Vec::new();

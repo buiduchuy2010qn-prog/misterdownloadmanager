@@ -185,6 +185,10 @@ pub struct Settings {
     pub idm_dialog_defaults_applied: bool,
     pub only_add_to_queue: bool,
     pub start_immediately: bool,
+    /// One-time migration flag so upgrades from <= 0.5.14 wait for user confirmation in
+    /// "Download File Info" instead of downloading behind the dialog before Start/Cancel.
+    #[serde(default)]
+    pub wait_confirm_before_download_applied: bool,
     pub queue_panel_later: bool,
     pub queue_panel_batch: bool,
     pub ignore_mtime: bool,
@@ -410,7 +414,8 @@ impl Default for Settings {
             show_start_dialog: true,
             idm_dialog_defaults_applied: true,
             only_add_to_queue: false,
-            start_immediately: true,
+            start_immediately: false,
+            wait_confirm_before_download_applied: true,
             queue_panel_later: true,
             queue_panel_batch: true,
             ignore_mtime: false,

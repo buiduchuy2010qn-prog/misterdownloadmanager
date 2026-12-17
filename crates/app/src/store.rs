@@ -167,6 +167,10 @@ fn load_from(p: &Path, empty: Loaded) -> Loaded {
                 settings.minimize_to_tray = false;
                 settings.taskbar_minimize_default_applied = true;
             }
+            if !settings.wait_confirm_before_download_applied {
+                settings.start_immediately = false;
+                settings.wait_confirm_before_download_applied = true;
+            }
             Loaded {
                 next_id: f.next_id.max(1),
                 items: f.items,
@@ -747,5 +751,25 @@ mod tests {
             reloaded.items[0].distinct_source_page().as_deref(),
             Some("https://www.123pan.com/s/share-key")
         );
+    }
+
+    #[test]
+    fn start_immediately_is_off_by_default_and_migrates_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("downloads.json");
+        let old = r#"{"next_id":2,"items":[],"settings":{"start_immediately":true},"version":2}"#;
+        std::fs::write(&p, old).unwrap();
+        let upgraded = load_from(&p, empty());
+        assert!(!upgraded.settings.start_immediately);
+        assert!(upgraded.settings.wait_confirm_before_download_applied);
+
+        // Once migrated, explicitly re-enabling early download persists across restarts.
+        let mut custom = upgraded.settings;
+        custom.start_immediately = true;
+        let layout = crate::list::ListState::default().layout();
+        save_to(&p, 2, &[], &layout, &custom, &[]).unwrap();
+        let reloaded = load_from(&p, empty());
+        assert!(reloaded.settings.start_immediately);
+        assert!(reloaded.settings.wait_confirm_before_download_applied);
     }
 }
