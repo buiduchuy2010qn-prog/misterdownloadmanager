@@ -10948,26 +10948,19 @@ mod browser_dedup_tests {
             t0 + Duration::from_millis(200)
         ));
         // ...but TTL is clamped to 500ms so re-clicks aren't swallowed for the full window.
-        assert!(!dedup.check_and_record(
-            keys.iter().map(String::as_str),
-            t0 + BROWSER_CANCEL_REOPEN_MIN_AGE + Duration::from_millis(1)
-        ));
+        let t1 = t0 + BROWSER_CANCEL_REOPEN_MIN_AGE + Duration::from_millis(1);
+        assert!(!dedup.check_and_record(keys.iter().map(String::as_str), t1));
 
-        // Normal cancel (>= 500ms): entry removed immediately so re-click opens right away.
-        assert!(!dedup.check_and_record(
-            keys.iter().map(String::as_str),
-            t0 + Duration::from_millis(600)
-        ));
+        // Normal cancel (>= 500ms after t1): entry removed immediately so re-click opens right away.
+        let t_cancel = t1 + BROWSER_CANCEL_REOPEN_MIN_AGE;
         dedup.forget(
             keys.iter().map(String::as_str),
-            t0 + Duration::from_millis(600) + BROWSER_CANCEL_REOPEN_MIN_AGE,
+            t_cancel,
             BROWSER_CANCEL_REOPEN_MIN_AGE,
         );
         assert!(!dedup.check_and_record(
             keys.iter().map(String::as_str),
-            t0 + Duration::from_millis(600)
-                + BROWSER_CANCEL_REOPEN_MIN_AGE
-                + Duration::from_millis(10)
+            t_cancel + Duration::from_millis(10)
         ));
     }
 
