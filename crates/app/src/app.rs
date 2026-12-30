@@ -2145,9 +2145,6 @@ impl App {
                         notices: i.notices.clone(),
                         seen: false,
                     });
-                } else if self.fdm_mode() && self.main_window_obscured() && !crate::offscreen() {
-                    let ctx = self.ui_ctx.clone();
-                    self.show_window(&ctx);
                 }
             } else if !live {
                 self.start(id, true);
@@ -3049,10 +3046,7 @@ impl App {
             if later {
                 self.queues[queue].items.push(id);
             } else {
-                if !silent && self.fdm_mode() && !crate::offscreen() {
-                    self.show_window(ctx);
-                }
-                self.start(id, true);
+                self.start(id, !silent && !skip_dialog);
             }
         } else {
             self.open_file_info(dialogs::NewUrl { url, login: None }, cmd, ctx);
@@ -3129,7 +3123,7 @@ impl App {
         self.finalize_browser_import(cmd, url, None, true, ctx);
     }
 
-    fn record_browser_failure(&mut self, mut cmd: ipc::Command, ctx: &egui::Context) {
+    fn record_browser_failure(&mut self, mut cmd: ipc::Command, _ctx: &egui::Context) {
         let Some(err_raw) = cmd.import_error.take() else {
             return;
         };
@@ -3192,9 +3186,6 @@ impl App {
         self.sound(1);
         if !silent {
             self.selection.set(id);
-            if self.fdm_mode() && !crate::offscreen() {
-                self.show_window(ctx);
-            }
         }
     }
 
@@ -3206,7 +3197,7 @@ impl App {
         url: url::Url,
         chosen: Option<(PathBuf, Category, String)>,
         show_complete_box: bool,
-        ctx: &egui::Context,
+        _ctx: &egui::Context,
     ) {
         let Some(src_raw) = cmd.import_file.take() else {
             return;
@@ -3344,8 +3335,6 @@ impl App {
                     notices: Vec::new(),
                     seen: false,
                 });
-            } else if self.fdm_mode() && !crate::offscreen() {
-                self.show_window(ctx);
             }
         }
     }

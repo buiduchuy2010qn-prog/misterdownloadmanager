@@ -5,6 +5,14 @@ Each release's notes on GitHub come from its section here (`## [X.Y.Z]`, see
 
 ## [Unreleased]
 
+## [0.5.16] - 2026-12-30
+
+### Fixed
+
+- **Stop popping up the main application window over the browser on downloads:**
+  - Removed automatic `show_window` calls when Zalo Web / Telegram Web / `blob:` / `data:` downloads finish (`finalize_browser_import`), when fast HTTP downloads finish while *Download File Info* is open (`adopt_early`), when 1-click instant download mode (`!show_start_dialog`) starts a transfer, and on browser import failure logs.
+  - When *"Show download complete dialog"* (`show_complete`) is off, finishing a download now stays completely silent in the background without bringing the main MDM window in front of the browser.
+
 ## [0.5.15] - 2026-12-17
 
 ### Fixed
