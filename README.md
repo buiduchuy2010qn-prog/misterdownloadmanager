@@ -1,3 +1,30 @@
+<div align="center">
+
+<p align="center">
+  <a href="https://github.com/buiduchuy2010qn-prog/misterdownloadmanager/releases/latest"><img src="https://img.shields.io/github/v/release/buiduchuy2010qn-prog/misterdownloadmanager?label=Fork%20Release&color=06B6D4&style=flat-square" alt="Fork Release" /></a>
+  <a href="https://github.com/buiduchuy2010qn-prog/misterdownloadmanager/releases"><img src="https://img.shields.io/github/downloads/buiduchuy2010qn-prog/misterdownloadmanager/total?label=Fork%20Downloads&color=6366F1&style=flat-square" alt="Fork Downloads" /></a>
+  <a href="https://github.com/buiduchuy2010qn-prog/misterdownloadmanager/actions"><img src="https://img.shields.io/github/actions/workflow/status/buiduchuy2010qn-prog/misterdownloadmanager/ci.yml?label=CI&style=flat-square" alt="CI" /></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0--or--later-2563EB?style=flat-square" alt="GPL-3.0-or-later" /></a>
+  <a href="https://github.com/anefzaoui/misterdownloadmanager"><img src="https://img.shields.io/badge/Upstream-anefzaoui%2Fmisterdownloadmanager-1E293B?style=flat-square&logo=github&logoColor=white" alt="Upstream" /></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/buiduchuy2010qn-prog/misterdownloadmanager/releases/latest"><strong>📥 Tải bản Fork mới nhất (Windows · Linux · macOS)</strong></a> ·
+  <a href="./NOTICE.md">📜 NOTICE &amp; Attribution</a> ·
+  <a href="./CHANGELOG.md">📝 Changelog</a> ·
+  <a href="./SECURITY.md">🛡️ Security</a>
+</p>
+
+</div>
+
+> [!IMPORTANT]
+> **Custom Fork &amp; Enhanced Edition (`GNU GPL-3.0-or-later`):**
+> - **Tác phẩm gốc (Upstream):** **Mister Download Manager (MDM)** — `Copyright (C) 2026 Ahmed Nefzaoui` ([anefzaoui/misterdownloadmanager](https://github.com/anefzaoui/misterdownloadmanager)).
+> - **Bản Fork &amp; Nâng cấp:** `Copyright (C) 2026–2027 Bùi Đức Huy (@buiduchuy2010qn-prog)` — xem đầy đủ ghi công và lịch sử chỉnh sửa tại **[NOTICE.md](NOTICE.md)** &amp; **[ATTRIBUTION.md](ATTRIBUTION.md)**.
+> - Để tải bản build của nhánh này (OTA + cải tiến mới nhất), hãy sử dụng **[Fork GitHub Releases](https://github.com/buiduchuy2010qn-prog/misterdownloadmanager/releases/latest)** ở trên.
+
+---
+
 # Mister Download Manager
 
 <p align="center">
